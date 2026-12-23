@@ -7,13 +7,19 @@
   --line: #3d382e;
   --accent: #e2a04a;
   --accent-ink: #1a1408;
-  --danger: #e07a5f;
+  --danger: #e88f76;
+  --good: #a9c08a;
   --focus: #f0c37a;
   --font: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
 }
 
 * {
   box-sizing: border-box;
+}
+
+:root {
+  color-scheme: dark;
+  accent-color: var(--accent);
 }
 
 img {
@@ -32,6 +38,8 @@ body {
   background: var(--bg);
   color: var(--ink);
   letter-spacing: 0.01em;
+  overflow: hidden;
+  user-select: none;
 }
 
 button,
@@ -47,10 +55,11 @@ button {
 .app {
   height: 100%;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
 .topbar {
+  min-height: 58px;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -60,6 +69,8 @@ button {
 }
 
 .brand {
+  margin: 0;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 650;
   letter-spacing: 0.08em;
@@ -76,11 +87,36 @@ button {
   font-size: 13px;
 }
 
+.btn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.btn-small {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.btn-link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .btn-primary {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: var(--accent);
   font-weight: 650;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--focus);
+  border-color: var(--focus);
 }
 
 .btn:disabled {
@@ -105,7 +141,7 @@ button {
   color: var(--muted);
 }
 
-.empty h1 {
+.empty h2 {
   margin: 0;
   font-size: 22px;
   font-weight: 600;
@@ -117,35 +153,88 @@ button {
   font-size: 14px;
 }
 
-.empty.dragover {
+.dragover .empty,
+.dragover .batch-list {
   border-color: var(--accent);
   background: #2a2418;
 }
 
-.crop-stage {
+/* Media shown whole inside a size container, at natural size or smaller. */
+.fit {
+  display: block;
+  width: min(100cqw, 100cqh * var(--fit-ratio), var(--fit-width));
+  aspect-ratio: var(--fit-ratio);
+}
+
+.clip {
+  position: relative;
+  overflow: hidden;
+}
+
+.clip img {
+  position: absolute;
+  max-width: none;
+}
+
+.crop-mode {
   height: 100%;
   display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 12px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.crop-stage {
+  min-height: 0;
+  padding: 8px;
+  overflow: hidden;
+}
+
+/* The frame reads its container's size, so the padding above stays free for the handles. */
+.crop-stage {
+  display: grid;
   place-items: center;
-  position: relative;
+  container-type: size;
 }
 
 .crop-frame {
   position: relative;
-  max-width: 100%;
-  max-height: 100%;
+  /* Small images grow to a size that can be cropped by hand. */
+  width: min(100cqw, 100cqh * var(--fit-ratio), max(var(--fit-width), 360px));
+  aspect-ratio: var(--fit-ratio);
+  cursor: crosshair;
+  touch-action: none;
 }
 
 .crop-frame img {
   display: block;
-  max-width: min(100%, 1100px);
-  max-height: calc(100vh - 160px);
-  user-select: none;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
 }
 
 .muted {
   font-size: 13px;
   color: var(--muted);
+}
+
+.numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.error {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.busy {
+  color: var(--accent);
+  font-size: 13px;
 }
 
 .crop-box {
@@ -155,12 +244,24 @@ button {
   cursor: move;
 }
 
+.crop-box:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .handle {
   position: absolute;
   width: 10px;
   height: 10px;
   background: var(--accent);
   border: 1px solid var(--accent-ink);
+}
+
+/* A larger target than the visible square. */
+.handle::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
 }
 
 .handle.nw {
@@ -211,7 +312,8 @@ button {
 .compare {
   height: 100%;
   display: grid;
-  grid-template-columns: 1fr 1fr 280px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 280px;
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -225,6 +327,8 @@ button {
 }
 
 .pane header {
+  display: flex;
+  justify-content: space-between;
   padding: 8px 12px;
   font-size: 11px;
   letter-spacing: 0.12em;
@@ -233,18 +337,23 @@ button {
   border-bottom: 1px solid var(--line);
 }
 
+.pane header .busy {
+  letter-spacing: 0.01em;
+  text-transform: none;
+  font-size: 12px;
+}
+
 .pane .body {
   flex: 1;
   min-height: 0;
+  margin: 8px;
   display: grid;
   place-items: center;
-  padding: 8px;
+  container-type: size;
 }
 
-.pane canvas,
-.pane img {
-  max-width: 100%;
-  max-height: 100%;
+.pane[aria-busy='true'] .fit {
+  opacity: 0.55;
 }
 
 .controls {
@@ -255,6 +364,17 @@ button {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  overflow-y: auto;
+}
+
+.controls fieldset {
+  display: contents;
+}
+
+.label-row {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
 }
 
 .controls label {
@@ -269,7 +389,9 @@ button {
 .controls input[type='range'],
 .controls input[type='color'],
 .controls input[type='number'],
+.controls progress,
 .controls .btn {
+  flex-shrink: 0;
   width: 100%;
 }
 
@@ -289,6 +411,9 @@ button {
 .controls select:focus-visible,
 .controls input[type='number']:focus-visible,
 .controls input[type='checkbox']:focus-visible,
+.controls input[type='range']:focus-visible,
+.controls input[type='color']:focus-visible,
+.btn-link:focus-visible,
 .btn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -302,7 +427,7 @@ button {
 
 .resize-fields {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: 8px;
   align-items: end;
 }
@@ -366,9 +491,119 @@ button {
   background: var(--surface);
 }
 
-.footer .error {
-  color: var(--danger);
+.status {
+  flex: 1;
+  min-width: 0;
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   font-size: 13px;
+}
+
+.status bdi,
+.file-name,
+.batch-name bdi,
+.destination bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-name bdi,
+.destination bdi {
+  max-width: 100%;
+}
+
+.status .btn-link {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.batch {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.batch-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.batch-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.thumb {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.thumb img {
+  max-width: 48px;
+  max-height: 48px;
+}
+
+.batch-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  font-size: 14px;
+}
+
+.batch-outcome {
+  max-width: 45%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 13px;
+  text-align: end;
+}
+
+.smaller {
+  color: var(--good);
+}
+
+.larger {
+  color: var(--danger);
+}
+
+.destination {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.destination-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .credit {

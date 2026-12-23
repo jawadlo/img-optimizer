@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Batch and resize are superseded by ADR 0004.
 
 ## Context
 

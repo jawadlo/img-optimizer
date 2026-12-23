@@ -1,104 +1,69 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type JSX } from 'react'
-import { CropStage } from './CropStage'
-import { EncodedPreview } from './EncodedPreview'
-import {
-  clampPx,
-  defaultOutputFormat,
-  formatBytes,
-  fullCrop,
-  isFullCrop,
-  isIdentityResize,
-  scaleResizeFromHeight,
-  scaleResizeFromWidth,
-  shouldAcceptFileDrop,
-  suggestedExportName,
-  type CropRect,
-  type EncodeResult,
-  type OutputFormat,
-  type ResizeSize,
-  type WorkingFile
-} from './types'
+import { useEffect, useRef, useState, type DragEvent, type JSX } from 'react'
+import { countImages, fileNameOf, shouldAcceptFileDrop, type WorkingFile } from '../../shared/image'
+import { BatchView } from './BatchView'
+import { Editor } from './Editor'
+import { errorMessage } from './errors'
+import { useBatch } from './useBatch'
 
-type Mode = 'crop' | 'compare'
-type Session = {
-  file: WorkingFile
-  url: string
-  crop: CropRect
-  resize: ResizeSize
-  lockAspect: boolean
-}
+type View =
+  { kind: 'empty' } | { kind: 'single'; file: WorkingFile; url: string } | { kind: 'batch' }
 
-function blobFromBytes(bytes: Uint8Array, type: string): Blob {
-  const copy = new Uint8Array(bytes.byteLength)
-  copy.set(bytes)
-  return new Blob([copy], { type })
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Something went wrong'
-}
-
-function applyCrop(session: Session, crop: CropRect): Session {
-  const keepCustom = !isIdentityResize(session.resize, session.crop.width, session.crop.height)
-  return {
-    ...session,
-    crop,
-    resize: keepCustom ? session.resize : { width: crop.width, height: crop.height }
-  }
-}
-
-function parseDim(raw: string): number | null {
-  const value = Number.parseInt(raw, 10)
-  return Number.isFinite(value) ? value : null
-}
+type Status = { kind: 'error' | 'success'; text: string; path?: string }
 
 function App(): JSX.Element {
-  const [session, setSession] = useState<Session | null>(null)
-  const [mode, setMode] = useState<Mode>('compare')
-  const [format, setFormat] = useState<OutputFormat>('jpeg')
-  const [quality, setQuality] = useState(80)
-  const [flattenColor, setFlattenColor] = useState('#ffffff')
-  const [preview, setPreview] = useState<EncodeResult | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [view, setView] = useState<View>({ kind: 'empty' })
+  const [status, setStatus] = useState<Status | null>(null)
   const [dragover, setDragover] = useState(false)
+  const batch = useBatch()
   const insideAppDrag = useRef(false)
+  const latestOpen = useRef(0)
 
-  const replaceSession = useCallback((file: WorkingFile) => {
-    setSession((current) => {
-      if (current) URL.revokeObjectURL(current.url)
-      return {
-        file,
-        url: URL.createObjectURL(blobFromBytes(file.bytes, file.mimeType)),
-        crop: fullCrop(file.info.width, file.info.height),
-        resize: { width: file.info.width, height: file.info.height },
-        lockAspect: true
-      }
-    })
-    setFormat(defaultOutputFormat(file.info.format))
-    setQuality(80)
-    setFlattenColor('#ffffff')
-    setMode('compare')
-    setPreview(null)
-    setError(null)
-  }, [])
+  const showError = (text: string): void => setStatus({ kind: 'error', text })
 
-  const openFromDialog = async (): Promise<void> => {
+  const url = view.kind === 'single' ? view.url : null
+  useEffect(() => {
+    return () => {
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [url])
+
+  const openSingle = async (path: string): Promise<void> => {
+    const turn = ++latestOpen.current
     try {
-      const file = await window.api.openWorkingImage()
-      if (!file) return
-      replaceSession(file)
-    } catch (err) {
-      setError(errorMessage(err))
+      const file = await window.api.loadImage(path)
+      if (turn !== latestOpen.current) return
+      const blob = new Blob([file.bytes], { type: file.mimeType })
+      setView({ kind: 'single', file, url: URL.createObjectURL(blob) })
+    } catch (error) {
+      if (turn === latestOpen.current) showError(errorMessage(error))
     }
   }
 
-  const openFromDroppedFile = async (file: File): Promise<void> => {
-    try {
-      const working = await window.api.openWorkingImageFromFile(file)
-      replaceSession(working)
-    } catch (err) {
-      setError(errorMessage(err))
+  /** One image opens the editor. Several, or any while a batch is open, go to the batch. */
+  const openPaths = async (paths: string[]): Promise<void> => {
+    if (paths.length === 0) return
+    setStatus(null)
+    if (view.kind !== 'batch' && paths.length === 1) {
+      await openSingle(paths[0])
+      return
     }
+    latestOpen.current++
+    batch.add(paths)
+    setView({ kind: 'batch' })
+  }
+
+  const chooseImages = async (): Promise<void> => {
+    try {
+      await openPaths(await window.api.chooseImages())
+    } catch (error) {
+      showError(errorMessage(error))
+    }
+  }
+
+  const clearBatch = (): void => {
+    batch.clear()
+    setStatus(null)
+    setView({ kind: 'empty' })
   }
 
   useEffect(() => {
@@ -124,296 +89,105 @@ function App(): JSX.Element {
     }
   }, [])
 
+  const isConverting = batch.progress !== null
+
   const onDrop = async (event: DragEvent<HTMLElement>): Promise<void> => {
     event.preventDefault()
     setDragover(false)
     const fromInside = insideAppDrag.current
     insideAppDrag.current = false
-    const file = event.dataTransfer.files[0]
-    if (!shouldAcceptFileDrop(fromInside, event.dataTransfer.files.length) || !file) return
-    await openFromDroppedFile(file)
-  }
-
-  useEffect(() => {
-    if (!session || mode !== 'compare') return
-
-    const handle = window.setTimeout(async () => {
-      try {
-        const result = await window.api.encode({
-          sourcePath: session.file.path,
-          crop: isFullCrop(session.crop, session.file.info.width, session.file.info.height)
-            ? null
-            : session.crop,
-          resize: isIdentityResize(session.resize, session.crop.width, session.crop.height)
-            ? null
-            : session.resize,
-          format,
-          quality,
-          flattenColor
-        })
-        setPreview(result)
-        setError(null)
-      } catch (err) {
-        setError(errorMessage(err))
-      }
-    }, 200)
-
-    return () => window.clearTimeout(handle)
-  }, [session, mode, format, quality, flattenColor])
-
-  const showFlatten = Boolean(session?.file.info.hasAlpha && format === 'jpeg')
-
-  const exportFile = async (): Promise<void> => {
-    if (!session || !preview) return
-    try {
-      await window.api.saveEncoded(
-        suggestedExportName(session.file.path, format),
-        preview.bytes,
-        format
-      )
-    } catch (err) {
-      setError(errorMessage(err))
+    const files = Array.from(event.dataTransfer.files)
+    if (!shouldAcceptFileDrop(fromInside, files.length)) return
+    if (isConverting) {
+      showError('Wait for the conversion to finish, or stop it, before adding images.')
+      return
     }
+    const drops = await Promise.allSettled(files.map((file) => window.api.pathForDrop(file)))
+    await openPaths(drops.flatMap((drop) => (drop.status === 'fulfilled' ? [drop.value] : [])))
+    const failed = drops.find((drop) => drop.status === 'rejected')
+    if (failed) showError(errorMessage(failed.reason))
   }
-
-  const fileName = useMemo(() => {
-    if (!session) return ''
-    return session.file.path.split(/[/\\]/).pop() ?? ''
-  }, [session])
-
-  const cropped = Boolean(
-    session && !isFullCrop(session.crop, session.file.info.width, session.file.info.height)
-  )
 
   return (
-    <div className="app">
+    <div
+      className={`app ${dragover ? 'dragover' : ''}`}
+      onDragOver={(event) => {
+        if (insideAppDrag.current) return
+        if (event.dataTransfer.types.includes('Files')) setDragover(true)
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragover(false)
+      }}
+      onDrop={onDrop}
+    >
       <header className="topbar">
-        <div className="brand">Image Optimizer</div>
-        {session ? <div className="muted">{fileName}</div> : null}
-        <div className="spacer" />
-        <button type="button" className="btn" onClick={openFromDialog}>
-          Choose File
-        </button>
+        <h1 className="brand">Image Optimizer</h1>
+        <bdi className="muted file-name">
+          {view.kind === 'single' ? fileNameOf(view.file.path) : null}
+          {view.kind === 'batch' ? countImages(batch.items.length) : null}
+        </bdi>
+        <span className="spacer" />
+        {view.kind === 'batch' ? (
+          <button type="button" className="btn" disabled={isConverting} onClick={clearBatch}>
+            Clear all
+          </button>
+        ) : null}
+        {view.kind === 'empty' ? null : (
+          <button type="button" className="btn" disabled={isConverting} onClick={chooseImages}>
+            {view.kind === 'batch' ? 'Add images' : 'Choose Files'}
+          </button>
+        )}
       </header>
 
-      <main
-        className="stage"
-        onDragOver={(event) => {
-          event.preventDefault()
-          if (insideAppDrag.current) return
-          if (!Array.from(event.dataTransfer.types).includes('Files')) return
-          setDragover(true)
-        }}
-        onDragLeave={() => setDragover(false)}
-        onDrop={onDrop}
-      >
-        {!session ? (
-          <div className={`empty ${dragover ? 'dragover' : ''}`}>
-            <h1>Drop an image</h1>
-            <p>JPEG, PNG, WebP, BMP, or GIF. One file at a time.</p>
-            <button type="button" className="btn btn-primary" onClick={openFromDialog}>
-              Choose File
+      <main className="stage">
+        {view.kind === 'empty' ? (
+          <div className="empty">
+            <h2>Drop images here</h2>
+            <p>One image opens the editor. Several are converted together.</p>
+            <button type="button" className="btn btn-primary" onClick={chooseImages}>
+              Choose Files
             </button>
+            <p>JPEG, PNG, WebP, BMP, or GIF</p>
           </div>
-        ) : mode === 'crop' ? (
-          <CropStage
-            src={session.url}
-            naturalWidth={session.file.info.width}
-            naturalHeight={session.file.info.height}
-            crop={session.crop}
-            onChange={(crop) =>
-              setSession((current) => (current ? applyCrop(current, crop) : current))
-            }
+        ) : null}
+        {view.kind === 'single' ? (
+          <Editor
+            key={view.url}
+            file={view.file}
+            url={view.url}
+            onError={showError}
+            onSaved={(saved) => {
+              setStatus({
+                kind: 'success',
+                text: `Saved ${fileNameOf(saved.path)}`,
+                path: saved.path
+              })
+              // The working image on disk is now the export, so show that one.
+              if (saved.overwroteSource) void openSingle(saved.path)
+            }}
           />
-        ) : (
-          <div className="compare">
-            <section className="pane">
-              <header>Original</header>
-              <div className="body">
-                <img src={session.url} alt="Original" draggable={false} />
-              </div>
-            </section>
-            <section className="pane">
-              <header>After export</header>
-              <div className="body">
-                {preview ? (
-                  <EncodedPreview bytes={preview.bytes} format={format} />
-                ) : (
-                  <p>Encoding…</p>
-                )}
-              </div>
-            </section>
-            <aside className="controls">
-              <label>
-                Format
-                <select
-                  value={format}
-                  onChange={(event) => setFormat(event.target.value as OutputFormat)}
-                >
-                  <option value="jpeg">JPEG</option>
-                  <option value="png">PNG</option>
-                  <option value="webp">WebP</option>
-                </select>
-              </label>
-              <label>
-                Quality {quality}
-                <input
-                  type="range"
-                  min={10}
-                  max={100}
-                  step={5}
-                  value={quality}
-                  onChange={(event) => setQuality(Number(event.target.value))}
-                />
-              </label>
-              {showFlatten ? (
-                <label>
-                  Flatten color
-                  <input
-                    type="color"
-                    value={flattenColor}
-                    onChange={(event) => setFlattenColor(event.target.value)}
-                  />
-                </label>
-              ) : null}
-              <div className="resize">
-                <div className="resize-fields">
-                  <label>
-                    Width
-                    <input
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={session.resize.width}
-                      onChange={(event) => {
-                        const width = parseDim(event.target.value)
-                        if (width == null) return
-                        setSession((current) => {
-                          if (!current) return current
-                          return {
-                            ...current,
-                            resize: current.lockAspect
-                              ? scaleResizeFromWidth(width, current.crop.width, current.crop.height)
-                              : { ...current.resize, width: clampPx(width) }
-                          }
-                        })
-                      }}
-                    />
-                  </label>
-                  <span className="resize-mul" aria-hidden="true">
-                    ×
-                  </span>
-                  <label>
-                    Height
-                    <input
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={session.resize.height}
-                      onChange={(event) => {
-                        const height = parseDim(event.target.value)
-                        if (height == null) return
-                        setSession((current) => {
-                          if (!current) return current
-                          return {
-                            ...current,
-                            resize: current.lockAspect
-                              ? scaleResizeFromHeight(
-                                  height,
-                                  current.crop.width,
-                                  current.crop.height
-                                )
-                              : { ...current.resize, height: clampPx(height) }
-                          }
-                        })
-                      }}
-                    />
-                  </label>
-                </div>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={session.lockAspect}
-                    onChange={(event) => {
-                      const locked = event.target.checked
-                      setSession((current) => {
-                        if (!current) return current
-                        return {
-                          ...current,
-                          lockAspect: locked,
-                          resize: locked
-                            ? scaleResizeFromWidth(
-                                current.resize.width,
-                                current.crop.width,
-                                current.crop.height
-                              )
-                            : current.resize
-                        }
-                      })
-                    }}
-                  />
-                  Lock aspect ratio
-                </label>
-                <div className="muted">
-                  Source {session.crop.width} × {session.crop.height}
-                </div>
-              </div>
-              <div>
-                <div className="muted">Original size</div>
-                <div className="size">{formatBytes(session.file.bytes.byteLength)}</div>
-                <div className="muted">
-                  {session.file.info.width} × {session.file.info.height}
-                </div>
-              </div>
-              <div>
-                <div className="muted">After export</div>
-                <div className="size">{preview ? formatBytes(preview.byteLength) : '—'}</div>
-                <div className="muted">
-                  {preview ? `${preview.width} × ${preview.height}` : '—'}
-                </div>
-              </div>
-              <button type="button" className="btn" onClick={() => setMode('crop')}>
-                {cropped ? 'Edit crop' : 'Crop'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!preview}
-                onClick={exportFile}
-              >
-                Export
-              </button>
-            </aside>
-          </div>
-        )}
+        ) : null}
+        {view.kind === 'batch' ? <BatchView batch={batch} onError={showError} /> : null}
       </main>
 
       <footer className="footer">
-        {session && mode === 'crop' ? (
-          <button
-            type="button"
-            className="btn"
-            onClick={() =>
-              setSession((current) =>
-                current
-                  ? applyCrop(current, fullCrop(current.file.info.width, current.file.info.height))
-                  : current
-              )
-            }
-          >
-            Reset crop
-          </button>
-        ) : null}
-        <span className="error">{error}</span>
-        <span className="spacer" />
+        <div className="status" role="status">
+          {status ? (
+            <bdi className={status.kind === 'error' ? 'error' : undefined}>{status.text}</bdi>
+          ) : null}
+          {status?.path ? (
+            <button
+              type="button"
+              className="btn-link"
+              onClick={() => status.path && void window.api.showInFolder(status.path)}
+            >
+              Show in folder
+            </button>
+          ) : null}
+        </div>
         <a className="credit" href="https://jawadlo.com" target="_blank" rel="noreferrer">
           Jawad Lotf · jawadlo.com
         </a>
-        {session && mode === 'crop' ? (
-          <button type="button" className="btn btn-primary" onClick={() => setMode('compare')}>
-            Done
-          </button>
-        ) : null}
       </footer>
     </div>
   )

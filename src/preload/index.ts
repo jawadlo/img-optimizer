@@ -1,54 +1,37 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { EncodeRequest, OutputFormat } from '../main/encode'
-
-export type WorkingFile = {
-  path: string
-  bytes: Uint8Array
-  mimeType: string
-  info: {
-    width: number
-    height: number
-    hasAlpha: boolean
-    format: string
-  }
-}
-
-export type EncodeResult = {
-  bytes: Uint8Array
-  byteLength: number
-  width: number
-  height: number
-}
+import type {
+  ConvertRequest,
+  ConvertResult,
+  EncodeRequest,
+  EncodeResult,
+  ImageSummary,
+  SaveRequest,
+  SaveResult,
+  WorkingFile
+} from '../shared/image'
 
 const api = {
-  openWorkingImage: (): Promise<WorkingFile | null> => ipcRenderer.invoke('working:open'),
-  openWorkingImageFromFile: async (file: File): Promise<WorkingFile> => {
-    const filePath = webUtils.getPathForFile(file)
-    if (filePath) {
-      return ipcRenderer.invoke('working:fromPath', filePath)
-    }
+  chooseImages: (): Promise<string[]> => ipcRenderer.invoke('image:choose'),
+  /** Resolves a dropped file to a path, saving a temporary copy when it has none. */
+  pathForDrop: async (file: File): Promise<string> => {
+    const path = webUtils.getPathForFile(file)
+    if (path) return path
     const bytes = new Uint8Array(await file.arrayBuffer())
-    return ipcRenderer.invoke('working:fromBytes', { name: file.name, bytes })
+    return ipcRenderer.invoke('image:storeDrop', file.name, bytes)
   },
+  loadImage: (path: string): Promise<WorkingFile> => ipcRenderer.invoke('image:load', path),
+  describeImage: (path: string): Promise<ImageSummary> =>
+    ipcRenderer.invoke('image:describe', path),
   encode: (request: EncodeRequest): Promise<EncodeResult> =>
-    ipcRenderer.invoke('encode:run', request),
-  saveEncoded: (
-    defaultName: string,
-    bytes: Uint8Array,
-    format: OutputFormat
-  ): Promise<'saved' | 'cancelled'> =>
-    ipcRenderer.invoke('export:save', { defaultName, bytes, format })
+    ipcRenderer.invoke('image:encode', request),
+  saveEncoded: (request: SaveRequest): Promise<SaveResult | null> =>
+    ipcRenderer.invoke('image:save', request),
+  chooseFolder: (): Promise<string | null> => ipcRenderer.invoke('batch:chooseFolder'),
+  convert: (request: ConvertRequest): Promise<ConvertResult> =>
+    ipcRenderer.invoke('batch:convert', request),
+  showInFolder: (path: string): Promise<void> => ipcRenderer.invoke('shell:showInFolder', path)
 }
 
 export type AppApi = typeof api
 
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('api', api)
-  } catch (error) {
-    console.error(error)
-  }
-} else {
-  // @ts-ignore renderer types live in index.d.ts
-  window.api = api
-}
+contextBridge.exposeInMainWorld('api', api)

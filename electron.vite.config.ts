@@ -10,6 +10,8 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()]
   },
   renderer: {
+    // Windows reserves random port blocks that can include Vite's default 5173.
+    server: { port: 17173 },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src')

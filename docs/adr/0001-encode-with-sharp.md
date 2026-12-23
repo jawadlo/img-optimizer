@@ -23,4 +23,5 @@ Install and run on Windows so the win32-x64 binary is the one that loads.
 
 - Better output quality than Chrome’s encoder.
 - Native-module setup cost on Windows; preview and size estimates are IPC round-trips.
+- The prebuilt sharp binary cannot read BMP, so `src/main/bmp.ts` decodes BMP to raw pixels first.
 - Do not switch to canvas/`toBlob` without superseding this ADR.

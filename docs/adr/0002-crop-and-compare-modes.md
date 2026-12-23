@@ -15,7 +15,7 @@ Two modes, one job on screen:
 - **Crop mode** — full working image, crop rectangle with handles, Reset crop. No format/quality/export.
 - **Compare mode** — cropped uncompressed | cropped encoded + size; format; quality; flatten color when required; Export.
 
-Open starts in Crop mode. Encode settings persist when toggling. Crop coordinates are source pixels and are the input to `encode`.
+Open starts in Compare mode, since most images need no crop. Encode settings persist when toggling. Crop coordinates are source pixels and are the input to `encode`.
 
 ## Consequences
 

@@ -1,51 +1,39 @@
-import sharp from 'sharp'
+import { open, readFile, stat } from 'node:fs/promises'
+import sharp, { type Sharp } from 'sharp'
+import {
+  MAX_SIDE,
+  type CropRect,
+  type EncodeRequest,
+  type ResizeSize,
+  type SourceInfo
+} from '../shared/image'
+import { decodeBmp, isBmp } from './bmp'
 
-export type OutputFormat = 'jpeg' | 'png' | 'webp'
-
-export type CropRect = {
-  left: number
-  top: number
-  width: number
-  height: number
-}
-
-export type ResizeSize = {
-  width: number
-  height: number
-}
-
-export type EncodeRequest = {
-  sourcePath: string
-  crop?: CropRect | null
-  resize?: ResizeSize | null
-  format: OutputFormat
-  quality: number
-  flattenColor?: string
-}
-
-export type EncodeResult = {
+export type Encoded = {
   bytes: Buffer
   byteLength: number
   width: number
   height: number
 }
 
-export type SourceInfo = {
-  width: number
-  height: number
-  hasAlpha: boolean
-  format: string
+export type OpenedSource = {
+  /** Upright pixels: EXIF orientation is already applied. */
+  image: Sharp
+  info: SourceInfo
+  byteLength: number
 }
 
-const ALLOWED_INPUT = new Set(['jpeg', 'png', 'webp', 'gif', 'bmp'])
+const ALLOWED_INPUT = new Set(['jpeg', 'png', 'webp', 'gif'])
+const OUTPUT_FORMATS = new Set(['jpeg', 'png', 'webp'])
+
+// The cache keeps files open and serves old pixels after a file changes on disk.
+sharp.cache(false)
 
 function clampQuality(quality: number): number {
   return Math.min(100, Math.max(1, Math.round(quality)))
 }
 
 function integerCrop(crop: CropRect, imageWidth: number, imageHeight: number): CropRect | null {
-  if (imageWidth < 1 || imageHeight < 1) return null
-
   const left = Math.max(0, Math.min(Math.round(crop.left), imageWidth - 1))
   const top = Math.max(0, Math.min(Math.round(crop.top), imageHeight - 1))
   const width = Math.max(1, Math.min(Math.round(crop.width), imageWidth - left))
@@ -69,63 +57,98 @@ function pngCompressionLevel(quality: number): number {
   return Math.round((clampQuality(quality) / 100) * 9)
 }
 
-async function assertAllowed(sourcePath: string): Promise<sharp.Metadata> {
-  const meta = await sharp(sourcePath).metadata()
-  const format = meta.format ?? ''
-  if (!ALLOWED_INPUT.has(format)) {
-    throw new Error(`Unsupported input type: ${format || 'unknown'}`)
+async function readHead(path: string): Promise<Buffer> {
+  const file = await open(path)
+  try {
+    const head = Buffer.alloc(2)
+    await file.read(head, 0, 2, 0)
+    return head
+  } finally {
+    await file.close()
   }
-  return meta
 }
 
-export async function inspectSource(sourcePath: string): Promise<SourceInfo> {
-  const meta = await assertAllowed(sourcePath)
+export async function openSource(sourcePath: string): Promise<OpenedSource> {
+  if (typeof sourcePath !== 'string' || !sourcePath.trim()) {
+    throw new Error('Could not read that file. Use Choose Files or drop from File Explorer.')
+  }
+
+  const stats = await stat(sourcePath).catch(() => {
+    throw new Error('Could not read that file. It may have been moved or deleted.')
+  })
+  if (stats.isDirectory()) {
+    throw new Error('Folders are not supported. Drop the images inside it instead.')
+  }
+
+  if (isBmp(await readHead(sourcePath))) {
+    const { data, width, height, channels } = decodeBmp(await readFile(sourcePath))
+    return {
+      image: sharp(data, { raw: { width, height, channels } }),
+      info: { width, height, hasAlpha: channels === 4, format: 'bmp' },
+      byteLength: stats.size
+    }
+  }
+
+  const image = sharp(sourcePath, { failOn: 'error' }).autoOrient()
+  const meta = await image.metadata().catch(() => {
+    throw new Error('Unsupported or damaged image. Use JPEG, PNG, WebP, BMP, or GIF.')
+  })
+  if (!ALLOWED_INPUT.has(meta.format)) {
+    throw new Error(`Unsupported input type: ${meta.format}`)
+  }
   return {
-    width: meta.width ?? 0,
-    height: meta.height ?? 0,
-    hasAlpha: Boolean(meta.hasAlpha),
-    format: meta.format ?? 'unknown'
+    image,
+    info: {
+      width: meta.autoOrient.width,
+      height: meta.autoOrient.height,
+      hasAlpha: meta.hasAlpha,
+      format: meta.format
+    },
+    byteLength: stats.size
   }
 }
 
-export async function encode(request: EncodeRequest): Promise<EncodeResult> {
-  const meta = await assertAllowed(request.sourcePath)
-  const quality = clampQuality(request.quality)
-  let pipeline = sharp(request.sourcePath)
-  const crop = request.crop ? integerCrop(request.crop, meta.width ?? 0, meta.height ?? 0) : null
+export async function encodeSource(
+  source: OpenedSource,
+  request: Omit<EncodeRequest, 'sourcePath'>
+): Promise<Encoded> {
+  if (!OUTPUT_FORMATS.has(request.format)) {
+    throw new Error(`Unsupported output type: ${request.format}`)
+  }
 
+  const { info } = source
+  const quality = clampQuality(request.quality)
+  let pipeline = source.image
+  const crop = request.crop ? integerCrop(request.crop, info.width, info.height) : null
   if (crop) {
     pipeline = pipeline.extract(crop)
   }
 
-  const sourceWidth = crop?.width ?? meta.width ?? 0
-  const sourceHeight = crop?.height ?? meta.height ?? 0
-  if (request.resize) {
-    const resize = integerSize(request.resize)
-    if (resize.width !== sourceWidth || resize.height !== sourceHeight) {
-      pipeline = pipeline.resize(resize.width, resize.height, { fit: 'fill' })
-    }
+  const from = crop ?? info
+  const to = request.resize ? integerSize(request.resize) : from
+  const longest = Math.max(to.width, to.height)
+  if (longest > MAX_SIDE && (request.resize || request.format === 'webp')) {
+    throw new Error(`Output is limited to ${MAX_SIDE} pixels per side.`)
   }
-
-  if (request.format === 'jpeg' && meta.hasAlpha) {
-    pipeline = pipeline.flatten({ background: request.flattenColor ?? '#ffffff' })
+  if (to.width !== from.width || to.height !== from.height) {
+    pipeline = pipeline.resize(to.width, to.height, { fit: 'fill' })
   }
 
   if (request.format === 'jpeg') {
-    pipeline = pipeline.jpeg({ quality })
+    if (info.hasAlpha) {
+      pipeline = pipeline.flatten({ background: request.flattenColor ?? '#ffffff' })
+    }
+    pipeline = pipeline.jpeg({ quality, mozjpeg: true })
   } else if (request.format === 'png') {
     pipeline = pipeline.png({ compressionLevel: pngCompressionLevel(quality) })
   } else {
     pipeline = pipeline.webp({ quality })
   }
 
-  const bytes = await pipeline.toBuffer()
-  const out = await sharp(bytes).metadata()
+  const { data, info: out } = await pipeline.toBuffer({ resolveWithObject: true })
+  return { bytes: data, byteLength: data.length, width: out.width, height: out.height }
+}
 
-  return {
-    bytes,
-    byteLength: bytes.length,
-    width: out.width ?? 0,
-    height: out.height ?? 0
-  }
+export async function encode(request: EncodeRequest): Promise<Encoded> {
+  return encodeSource(await openSource(request.sourcePath), request)
 }

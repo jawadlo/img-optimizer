@@ -1,9 +1,9 @@
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it, beforeAll } from 'vitest'
 import sharp from 'sharp'
-import { encode, inspectSource } from './encode'
+import { encode, openSource } from './encode'
 
 const fixtures = join(tmpdir(), 'img-optimizer-fixtures')
 
@@ -47,6 +47,13 @@ beforeAll(async () => {
   })
     .tiff()
     .toFile(join(fixtures, 'unsupported.tiff'))
+
+  // Stored as red|blue side by side, shown rotated 90 degrees: red on top, blue below.
+  await sharp(join(fixtures, 'rgb-4x2.png'))
+    .resize(80, 40, { kernel: 'nearest' })
+    .withMetadata({ orientation: 6 })
+    .jpeg({ quality: 95 })
+    .toFile(join(fixtures, 'phone-orientation-6.jpg'))
 })
 
 describe('encode', () => {
@@ -231,6 +238,46 @@ describe('encode', () => {
     expect(result.height).toBe(8)
   })
 
+  it('exports a phone photo upright instead of sideways', async () => {
+    const result = await encode({
+      sourcePath: join(fixtures, 'phone-orientation-6.jpg'),
+      format: 'png',
+      quality: 80
+    })
+    expect([result.width, result.height]).toEqual([40, 80])
+  })
+
+  it('applies the crop to the upright photo the person sees', async () => {
+    const result = await encode({
+      sourcePath: join(fixtures, 'phone-orientation-6.jpg'),
+      crop: { left: 0, top: 50, width: 40, height: 30 },
+      resize: { width: 20, height: 15 },
+      format: 'png',
+      quality: 80
+    })
+    const stats = await sharp(result.bytes).stats()
+    expect([result.width, result.height]).toEqual([20, 15])
+    expect(stats.channels[2].mean).toBeGreaterThan(200)
+    expect(stats.channels[0].mean).toBeLessThan(40)
+  })
+
+  it('explains an output side that is too long to store', async () => {
+    await expect(
+      encode({
+        sourcePath: join(fixtures, 'rgb-4x2.png'),
+        format: 'webp',
+        quality: 80,
+        resize: { width: 20000, height: 2 }
+      })
+    ).rejects.toThrow(/16383/)
+  })
+
+  it('rejects an output format it does not know', async () => {
+    await expect(
+      encode({ sourcePath: join(fixtures, 'rgb-4x2.png'), format: 'exe' as 'png', quality: 80 })
+    ).rejects.toThrow(/unsupported output/i)
+  })
+
   it('rejects unsupported input types', async () => {
     await expect(
       encode({
@@ -242,12 +289,27 @@ describe('encode', () => {
   })
 })
 
-describe('inspectSource', () => {
+describe('openSource', () => {
   it('reports dimensions and alpha for the working image', async () => {
-    const opaque = await inspectSource(join(fixtures, 'rgb-4x2.png'))
-    const alpha = await inspectSource(join(fixtures, 'alpha-8x8.png'))
+    const opaque = await openSource(join(fixtures, 'rgb-4x2.png'))
+    const alpha = await openSource(join(fixtures, 'alpha-8x8.png'))
 
-    expect(opaque).toMatchObject({ width: 4, height: 2, hasAlpha: false })
-    expect(alpha).toMatchObject({ width: 8, height: 8, hasAlpha: true })
+    expect(opaque.info).toMatchObject({ width: 4, height: 2, hasAlpha: false })
+    expect(alpha.info).toMatchObject({ width: 8, height: 8, hasAlpha: true })
+  })
+
+  it('reports upright dimensions for a rotated photo', async () => {
+    const { info } = await openSource(join(fixtures, 'phone-orientation-6.jpg'))
+    expect(info).toMatchObject({ width: 40, height: 80 })
+  })
+
+  it('says what is wrong with a missing file, a folder, and a file that is not an image', async () => {
+    const text = join(fixtures, 'notes.jpg')
+    await writeFile(text, 'not an image')
+
+    await expect(openSource('')).rejects.toThrow(/could not read that file/i)
+    await expect(openSource(join(fixtures, 'gone.png'))).rejects.toThrow(/moved or deleted/)
+    await expect(openSource(fixtures)).rejects.toThrow(/folders are not supported/i)
+    await expect(openSource(text)).rejects.toThrow(/unsupported or damaged/i)
   })
 })
