@@ -6,6 +6,11 @@ files:
   - out/**
   - resources/**
   - package.json
+# The interface is English only. Electron ships 55 locales, about 50 MB.
+electronLanguages:
+  - en-US
+compression: maximum
+afterPack: scripts/after-pack.mjs
 asarUnpack:
   - resources/**
   - '**/node_modules/sharp/**'
@@ -14,6 +19,8 @@ win:
   executableName: Image Optimizer
   icon: build/icon.ico
 nsis:
+  # There are no auto-updates, so skip the block map and compress harder.
+  differentialPackage: false
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
